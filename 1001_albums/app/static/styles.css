@@ -809,12 +809,163 @@ textarea:focus {
   color: var(--muted);
 }
 
-.detail__ma {
-  margin: 2px 0 0;
-  font-size: 0.76rem;
-  line-height: 1.4;
+/* ------------------------------------------------------------- now playing */
+
+.now-playing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.now-playing__album {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 260px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.now-playing__album.is-static {
+  cursor: default;
+}
+
+.now-playing__cover {
+  position: relative;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--surface-2), var(--surface));
+  border: 1px solid var(--border);
+  color: var(--border-strong);
+  font-size: 1.3rem;
+}
+
+.now-playing__cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.now-playing__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.now-playing__title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.now-playing__sub {
+  font-size: 0.82rem;
   color: var(--muted);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.now-playing__progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.now-playing__state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.now-playing__state::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.now-playing.is-playing .now-playing__state {
+  color: var(--heard);
+}
+
+.now-playing.is-playing .now-playing__state::before {
+  animation: now-playing-pulse 1.4s ease-in-out infinite;
+}
+
+.now-playing.is-paused .now-playing__state {
+  color: var(--accent);
+}
+
+@keyframes now-playing-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.now-playing__track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.now-playing__fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.4s linear;
+}
+
+.now-playing.is-playing .now-playing__fill {
+  background: var(--heard);
+}
+
+.now-playing__time {
+  font-size: 0.74rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .now-playing {
+    padding: 10px 12px;
+  }
+
+  .now-playing__title {
+    font-size: 0.88rem;
+  }
 }
 
 /* ------------------------------------------------------------------- toast */

@@ -6,8 +6,8 @@ All frontend URLs are relative, so the same app works behind Home Assistant Ingr
 
 When running as a Home Assistant App, the app uses the automatically injected
 Supervisor token to talk to Home Assistant Core: it discovers Music Assistant players,
-plays albums through them and runs a background task that marks albums as heard once
-enough of their tracks were played.
+plays albums through them, shows what is currently (or was last) playing, and runs a
+background task that marks albums as heard once enough of their tracks were played.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import auto_heard, database, ha, ma, ma_playlists
+from . import auto_heard, database, ha, playback
 
 log = logging.getLogger("uvicorn.error")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -62,34 +62,25 @@ class PlayRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     database.init_db()
-    await ma.init_config()
-    tasks: list[asyncio.Task] = []
+    task: asyncio.Task | None = None
     if ha.configured():
         log.info(
             "Home Assistant API configured; auto-heard detection polls every %gs",
             auto_heard.POLL_SECONDS,
         )
-        tasks.append(asyncio.create_task(auto_heard.run_loop(), name="auto-heard"))
+        task = asyncio.create_task(auto_heard.run_loop(), name="auto-heard")
     else:
         log.info("No Home Assistant API token available; playback and auto-heard detection are disabled")
-    if ma.configured():
-        log.info(
-            "Music Assistant playlist sync enabled: %s / %s",
-            ma_playlists.UNHEARD_NAME,
-            ma_playlists.HEARD_NAME,
-        )
-        tasks.append(asyncio.create_task(ma_playlists.run_loop(), name="ma-playlists"))
     try:
         yield
     finally:
-        for task in tasks:
+        if task is not None:
             task.cancel()
-        for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
 
 
-app = FastAPI(title="1001 Albums", version="0.3.1", lifespan=lifespan)
+app = FastAPI(title="1001 Albums", version="0.4.0", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------- API
@@ -126,8 +117,6 @@ def patch_progress(album_id: int, update: ProgressUpdate) -> dict:
     album = database.update_progress(album_id, changes)
     if album is None:
         raise HTTPException(status_code=404, detail="Album not found")
-    if ma.configured():
-        ma_playlists.notify()
     return album
 
 
@@ -148,6 +137,16 @@ async def ha_status() -> dict:
         log.warning("Home Assistant status check failed: %s", exc)
         return {"available": False, "players": [], "error": str(exc)}
     return {"available": True, "players": players}
+
+
+@app.get("/api/now-playing")
+def now_playing() -> dict:
+    """What is currently — or was last — playing on a Music Assistant player.
+
+    While a player is playing or paused the snapshot is live. When playback stops in the
+    middle of an album, the album, track and position at the moment it stopped are kept.
+    """
+    return {"configured": ha.configured(), **playback.current()}
 
 
 @app.post("/api/albums/{album_id}/play")
@@ -192,21 +191,6 @@ async def play_album(album_id: int, request: PlayRequest) -> dict:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     log.info("Started album %s (%s) on %s (%s)", album_id, album["album"], player, names[player])
     return {"ok": True, "player": player, "player_name": names[player]}
-
-
-@app.get("/api/ma/status")
-def ma_status() -> dict:
-    """Music Assistant playlist sync status (configured, pending albums, last sync, error)."""
-    return ma_playlists.status()
-
-
-@app.post("/api/ma/sync")
-def ma_sync_now() -> dict:
-    """Ask the background worker to run a playlist sync immediately."""
-    if not ma.configured():
-        raise HTTPException(status_code=503, detail="Music Assistant is not configured")
-    ma_playlists.notify()
-    return {"ok": True}
 
 
 # Static single-page UI. Mounted last so the API routes above take precedence.

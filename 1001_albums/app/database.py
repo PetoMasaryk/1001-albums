@@ -1,9 +1,10 @@
 """SQLite storage for the album catalogue and the user's listening progress.
 
-Two tables:
+Tables:
 
 * ``albums``   -- static catalogue, (re)seeded from ``albums.json`` on every start.
 * ``progress`` -- personal state (heard date, half-star rating, notes), one row per album.
+* ``settings`` -- small key/value store (e.g. the last playback snapshot).
 
 Album data is public catalogue data; progress data never leaves the app's data directory.
 """
@@ -50,17 +51,11 @@ CREATE TABLE IF NOT EXISTS progress (
     updated_at   TEXT NOT NULL
 );
 
--- Music Assistant playlist sync (optional feature):
--- playlist_state remembers in which MA playlist an album was last placed.
-CREATE TABLE IF NOT EXISTS playlist_state (
-    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
-    bucket   TEXT NOT NULL           -- 'unheard' | 'heard'
-);
-
--- Cache of track URIs per album, resolved once through Music Assistant.
-CREATE TABLE IF NOT EXISTS album_tracks (
-    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
-    uris     TEXT NOT NULL           -- JSON array of track URIs
+-- Small key/value store for app state that should survive restarts
+-- (e.g. the last playback snapshot shown in the now-playing bar).
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL              -- JSON encoded
 );
 """
 
@@ -111,6 +106,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     progress_columns = {row["name"] for row in conn.execute("PRAGMA table_info(progress)")}
     if "heard_source" not in progress_columns:
         conn.execute("ALTER TABLE progress ADD COLUMN heard_source TEXT")
+    # Tables of the removed Music Assistant playlist sync feature (v0.3.x).
+    conn.execute("DROP TABLE IF EXISTS playlist_state")
+    conn.execute("DROP TABLE IF EXISTS album_tracks")
 
 
 def _seed_albums(conn: sqlite3.Connection) -> None:
@@ -306,72 +304,23 @@ def stats() -> dict[str, Any]:
     }
 
 
-# ------------------------------------------------------- Music Assistant sync
+# ------------------------------------------------------------------ settings
 
 
-def playlist_plan() -> list[dict[str, Any]]:
-    """Albums available on Spotify with their desired and last synced playlist bucket."""
+def get_setting(key: str) -> str | None:
+    """Read a JSON blob from the settings table."""
     with connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT a.id, a.album, a.artist, a.spotify_id, p.heard_at, s.bucket
-            FROM albums a
-            LEFT JOIN progress p ON p.album_id = a.id
-            LEFT JOIN playlist_state s ON s.album_id = a.id
-            WHERE a.spotify_id IS NOT NULL
-            ORDER BY a.id
-            """
-        ).fetchall()
-    return [
-        {
-            "id": row["id"],
-            "album": row["album"],
-            "artist": row["artist"],
-            "spotify_id": row["spotify_id"],
-            "heard": row["heard_at"] is not None,
-            "bucket": row["bucket"],
-        }
-        for row in rows
-    ]
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
 
 
-def playlist_pending_count() -> int:
-    """Number of albums whose playlist bucket differs from their heard state."""
-    return sum(
-        1
-        for row in playlist_plan()
-        if row["bucket"] != ("heard" if row["heard"] else "unheard")
-    )
-
-
-def set_playlist_bucket(album_id: int, bucket: str) -> None:
-    """Remember that an album was placed in the given Music Assistant playlist."""
+def set_setting(key: str, value: str) -> None:
+    """Write a JSON blob to the settings table."""
     with connect() as conn:
         conn.execute(
             """
-            INSERT INTO playlist_state (album_id, bucket) VALUES (?, ?)
-            ON CONFLICT(album_id) DO UPDATE SET bucket = excluded.bucket
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """,
-            (album_id, bucket),
-        )
-
-
-def get_album_track_uris(album_id: int) -> list[str] | None:
-    """Cached track URIs for an album, or None when they were never resolved."""
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT uris FROM album_tracks WHERE album_id = ?", (album_id,)
-        ).fetchone()
-    return json.loads(row["uris"]) if row else None
-
-
-def save_album_track_uris(album_id: int, uris: list[str]) -> None:
-    """Cache the track URIs of an album (also when the album is not playable)."""
-    with connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO album_tracks (album_id, uris) VALUES (?, ?)
-            ON CONFLICT(album_id) DO UPDATE SET uris = excluded.uris
-            """,
-            (album_id, json.dumps(uris)),
+            (key, value),
         )

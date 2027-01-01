@@ -34,6 +34,26 @@
 </header>
 
 <main class="page">
+  <section class="now-playing" id="now-playing" aria-label="Now playing" hidden>
+    <button type="button" class="now-playing__album" id="now-playing-open">
+      <span class="now-playing__cover">
+        <span class="now-playing__note" aria-hidden="true">♪</span>
+        <img id="now-playing-img" alt="" referrerpolicy="no-referrer" hidden>
+      </span>
+      <span class="now-playing__text">
+        <span class="now-playing__title" id="now-playing-title"></span>
+        <span class="now-playing__sub" id="now-playing-sub"></span>
+      </span>
+    </button>
+    <div class="now-playing__progress">
+      <div class="now-playing__state" id="now-playing-state"></div>
+      <div class="now-playing__track">
+        <div class="now-playing__fill" id="now-playing-fill"></div>
+      </div>
+      <div class="now-playing__time" id="now-playing-time"></div>
+    </div>
+  </section>
+
   <section class="toolbar" aria-label="Search and filters">
     <div class="toolbar__row">
       <label class="search">
@@ -121,8 +141,6 @@
         <textarea id="notes" rows="3" maxlength="10000" placeholder="What did you think of it?"></textarea>
         <span class="notes-status" id="notes-status" aria-live="polite"></span>
       </div>
-
-      <p class="detail__ma" id="ma-status" hidden></p>
     </div>
   </div>
 </dialog>

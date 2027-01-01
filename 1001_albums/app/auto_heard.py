@@ -1,7 +1,8 @@
 """Background album completion detection.
 
-Polls Home Assistant for Music Assistant players that are currently playing. A track
-counts as played once it reaches ``TRACK_COMPLETION`` of its duration. When at least
+Polls Home Assistant for Music Assistant players. Every poll is also passed to
+:mod:`app.playback` so the UI can show what is (or was last) playing. A track counts as
+played once it reaches ``TRACK_COMPLETION`` of its duration. When at least
 ``ALBUM_COMPLETION`` of the album's tracks (distinct tracks, total taken from MA's queue)
 were played, the album is marked as heard with source ``auto``.
 
@@ -15,13 +16,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import time
-import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-from . import database, ha, ma, ma_playlists
+from . import album_match, database, ha, playback
 
 log = logging.getLogger("uvicorn.error")
 
@@ -30,47 +29,6 @@ ALBUM_COMPLETION = 0.8  # share of an album's tracks needed to mark it heard
 QUEUE_LIMIT = 100  # max queue items read from MA when counting an album's tracks
 POLL_SECONDS = float(os.environ.get("HA_POLL_SECONDS") or "5")
 QUEUE_RETRY_SECONDS = 30.0
-
-_PARENTHESES_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
-
-
-def normalize(text: str) -> str:
-    """Lowercase ASCII-ish form with punctuation collapsed to single spaces."""
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    text = text.lower().replace("&", " and ")
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
-
-
-def normalize_title(text: str) -> str:
-    """Normalized album title with edition suffixes like "(Remastered)" removed."""
-    return normalize(_PARENTHESES_RE.sub(" ", text or ""))
-
-
-def normalize_artist(text: str) -> str:
-    """Normalized artist name without a leading "the"."""
-    normalized = normalize(text or "")
-    return normalized[4:] if normalized.startswith("the ") else normalized
-
-
-def artist_matches(target: str, candidate: str) -> bool:
-    a, b = normalize_artist(target), normalize_artist(candidate)
-    if not a or not b:
-        return False
-    if a == b or a in b or b in a:
-        return True
-    tokens_a, tokens_b = set(a.split()), set(b.split())
-    smaller = min(len(tokens_a), len(tokens_b))
-    return smaller > 0 and len(tokens_a & tokens_b) / smaller >= 0.6
-
-
-def parse_datetime(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def playback_progress(attributes: dict[str, Any], now: datetime) -> tuple[str | None, float]:
@@ -88,7 +46,7 @@ def playback_progress(attributes: dict[str, Any], now: datetime) -> tuple[str | 
         return track_key, 0.0
 
     elapsed = float(position)
-    updated = parse_datetime(attributes.get("media_position_updated_at"))
+    updated = playback.parse_datetime(attributes.get("media_position_updated_at"))
     if updated is not None:
         elapsed += max(0.0, (now - updated).total_seconds())
     return track_key, min(1.0, max(0.0, elapsed / float(duration)))
@@ -98,33 +56,10 @@ class AutoHeardTracker:
     """In-memory listening progress per album, resolved against the catalogue."""
 
     def __init__(self) -> None:
-        self._title_index: dict[str, list[dict[str, Any]]] = {}
         self._played: dict[int, set[str]] = {}  # album id -> distinct track keys played
         self._track_totals: dict[int, int] = {}  # album id -> tracks on the album
         self._queue_retry_after: dict[int, float] = {}
         self._queue_warned: dict[int, float] = {}  # album id -> last queue-error log time
-
-    def _load_catalogue(self) -> None:
-        index: dict[str, list[dict[str, Any]]] = {}
-        for album in database.list_albums():
-            index.setdefault(normalize_title(album["album"]), []).append(album)
-        self._title_index = index
-
-    def match_album(self, attributes: dict[str, Any]) -> dict[str, Any] | None:
-        """Match the media now playing on a player to a catalogue album."""
-        album_title = attributes.get("media_album_name")
-        if not album_title:
-            return None
-        candidates = self._title_index.get(normalize_title(album_title), [])
-        artist_names = [
-            name
-            for name in (attributes.get("media_album_artist"), attributes.get("media_artist"))
-            if name
-        ]
-        for album in candidates:
-            if any(artist_matches(album["artist"], artist) for artist in artist_names):
-                return album
-        return None
 
     async def _queue_track_total(self, entity_id: str, album: dict[str, Any]) -> int | None:
         """Count the album's distinct tracks in the player's Music Assistant queue.
@@ -136,7 +71,7 @@ class AutoHeardTracker:
         items = queue.get("queue_items") or []
         if not isinstance(items, list):
             return None
-        target_title = normalize_title(album["album"])
+        target_title = album_match.normalize_title(album["album"])
         spotify_id = album.get("spotify_id") or ""
         track_uris: set[str] = set()
         for item in items:
@@ -145,7 +80,7 @@ class AutoHeardTracker:
             media_item = item.get("media_item") or {}
             album_info = media_item.get("album") or {}
             album_uri = str(album_info.get("uri") or "")
-            album_name = normalize_title(str(album_info.get("name") or ""))
+            album_name = album_match.normalize_title(str(album_info.get("name") or ""))
             if album_name != target_title and not (spotify_id and spotify_id in album_uri):
                 continue
             uri = media_item.get("uri") or item.get("queue_item_id") or item.get("name")
@@ -155,13 +90,20 @@ class AutoHeardTracker:
 
     async def poll_once(self) -> None:
         """One polling pass over all Music Assistant players."""
-        if not self._title_index:
-            self._load_catalogue()
-
         players = await ha.get_ma_players()
+        states: dict[str, dict[str, Any]] = {}
+        if players:
+            states = {
+                state["entity_id"]: state
+                for state in await ha.get_states()
+                if isinstance(state, dict) and state.get("entity_id")
+            }
+        # Feed the now-playing snapshot even when nothing is playing (it then freezes the
+        # last album/track/position so the UI can show where playback stopped).
+        playback.observe(players, states)
         if not players:
             return
-        states = {state["entity_id"]: state for state in await ha.get_states() if isinstance(state, dict)}
+
         now = datetime.now(timezone.utc)
         monotonic_now = time.monotonic()
 
@@ -171,7 +113,7 @@ class AutoHeardTracker:
             if not state or state.get("state") != "playing":
                 continue
             attributes = state.get("attributes") or {}
-            album = self.match_album(attributes)
+            album = album_match.find_album(attributes)
             if album is None:
                 continue
 
@@ -215,8 +157,6 @@ class AutoHeardTracker:
                     played,
                     total,
                 )
-                if ma.configured():
-                    ma_playlists.notify()
 
 
 async def run_loop() -> None:

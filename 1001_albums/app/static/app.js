@@ -20,8 +20,7 @@
     notesStatusTimer: null,
     failedCovers: new Set(),
     ha: { available: false, players: [] }, // Home Assistant / Music Assistant status
-    ma: { configured: false, pending: null, last_sync: null, last_error: null },
-    maStatusTimer: null,
+    nowPlaying: null,
     playPending: false,
   };
 
@@ -33,7 +32,8 @@
     'detail-artist', 'detail-tags', 'detail-spotify', 'detail-spotify-note', 'detail-play',
     'detail-play-phone', 'player-select', 'stars', 'stars-base', 'stars-fill', 'rating-value',
     'rating-clear', 'heard-toggle', 'heard-label', 'heard-date', 'notes', 'notes-status',
-    'ma-status', 'card-template',
+    'now-playing', 'now-playing-open', 'now-playing-img', 'now-playing-title', 'now-playing-sub',
+    'now-playing-state', 'now-playing-fill', 'now-playing-time', 'card-template',
   ];
   for (const id of elementIds) els[id] = document.getElementById(id);
 
@@ -432,7 +432,6 @@
     els['heard-date'].textContent = heardDate;
 
     renderPlayControls(album);
-    renderMaStatus();
     setStarsVisual(album.rating);
   }
 
@@ -466,7 +465,7 @@
     lastRefresh = now;
     refreshAlbums();
     refreshHaStatusInBackground();
-    refreshMaStatusInBackground();
+    loadNowPlaying();
   }
 
   /** Load Home Assistant / Music Assistant availability and player list. */
@@ -491,46 +490,87 @@
     });
   }
 
-  /** Load the Music Assistant playlist sync status. */
-  async function loadMaStatus() {
+  // ------------------------------------------------------------- now playing
+
+  function formatClock(seconds) {
+    if (seconds == null || Number.isNaN(Number(seconds))) return '';
+    const total = Math.max(0, Math.floor(Number(seconds)));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  async function loadNowPlaying() {
     try {
-      state.ma = await api('api/ma/status');
+      state.nowPlaying = await api('api/now-playing');
+      renderNowPlaying();
     } catch (_) {
-      /* keep the previous status */
+      /* keep the last now-playing view when a poll fails */
     }
   }
 
-  function refreshMaStatusInBackground() {
-    loadMaStatus().then(() => {
-      if (state.currentId != null) renderMaStatus();
-    });
-  }
-
-  function renderMaStatus() {
-    const el = els['ma-status'];
-    const status = state.ma || {};
-    if (!status.configured) {
-      el.hidden = true;
-      el.textContent = '';
+  function renderNowPlaying() {
+    const data = state.nowPlaying;
+    const bar = els['now-playing'];
+    if (!data || !data.configured || !data.media || (!data.active && !data.player)) {
+      bar.hidden = true;
       return;
     }
-    let text = 'Music Assistant playlists: ';
-    if (status.last_error) {
-      text += `sync problem — ${status.last_error}`;
-    } else if (status.phase && status.total) {
-      text += `syncing ${status.done || 0}/${status.total} albums…`;
-    } else if ((status.pending || 0) > 0) {
-      const count = status.pending;
-      text += `syncing ${count} album${count === 1 ? '' : 's'}…`;
-    } else {
-      text += 'up to date';
-      if (status.last_sync) {
-        const time = new Date(status.last_sync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        text += ` · last synced ${time}`;
+    const album = data.album;
+    const media = data.media || {};
+    const playerName = (data.player && data.player.name) || '';
+    const stateValue = data.state || 'stopped';
+
+    els['now-playing-title'].textContent = album
+      ? album.album
+      : (media.album_name || media.title || 'Unknown album');
+    const parts = [];
+    if (album) parts.push(album.artist);
+    else if (media.artist) parts.push(media.artist);
+    if (media.title) parts.push(media.title);
+    els['now-playing-sub'].textContent = parts.join(' · ');
+
+    const img = els['now-playing-img'];
+    if (album && album.cover_url && !state.failedCovers.has(album.id)) {
+      img.onload = () => { img.hidden = false; };
+      img.onerror = () => { img.hidden = true; };
+      if (img.getAttribute('src') !== album.cover_url) {
+        img.hidden = true;
+        img.src = album.cover_url;
       }
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
     }
-    el.textContent = text;
-    el.hidden = false;
+
+    const open = els['now-playing-open'];
+    if (album) {
+      open.classList.remove('is-static');
+      open.dataset.albumId = String(album.id);
+      open.title = 'Open album';
+      open.setAttribute('aria-label', `Open ${album.album} by ${album.artist}`);
+    } else {
+      open.classList.add('is-static');
+      delete open.dataset.albumId;
+      open.removeAttribute('title');
+      open.removeAttribute('aria-label');
+    }
+
+    const labels = { playing: 'Playing', paused: 'Paused', stopped: 'Stopped' };
+    let stateText = labels[stateValue] || stateValue;
+    if (playerName) stateText += ` · ${playerName}`;
+    els['now-playing-state'].textContent = stateText;
+
+    const duration = media.duration;
+    const elapsed = media.elapsed != null ? media.elapsed : media.position;
+    const pct = duration && elapsed != null ? Math.min(100, Math.max(0, (elapsed / duration) * 100)) : 0;
+    els['now-playing-fill'].style.width = `${pct}%`;
+    els['now-playing-time'].textContent = duration
+      ? `${formatClock(elapsed)} / ${formatClock(duration)}`
+      : formatClock(elapsed);
+
+    bar.classList.toggle('is-playing', stateValue === 'playing');
+    bar.classList.toggle('is-paused', stateValue === 'paused');
+    bar.classList.toggle('is-stopped', stateValue === 'stopped');
+    bar.hidden = false;
   }
 
   function selectedPlayer() {
@@ -620,11 +660,8 @@
     if (!els.detail.open) els.detail.showModal();
     document.body.classList.add('modal-open');
 
-    // Players and playlist sync status change in the background: refresh them while open.
+    // Players come and go in the background: refresh the list while the dialog is open.
     refreshHaStatusInBackground();
-    refreshMaStatusInBackground();
-    window.clearInterval(state.maStatusTimer);
-    state.maStatusTimer = window.setInterval(refreshMaStatusInBackground, 3000);
   }
 
   async function toggleHeard() {
@@ -685,11 +722,15 @@
     });
     els.detail.addEventListener('close', async () => {
       document.body.classList.remove('modal-open');
-      window.clearInterval(state.maStatusTimer);
-      state.maStatusTimer = null;
       const id = state.currentId;
       await flushNotes();
       if (state.currentId === id) state.currentId = null;
+    });
+
+    // Now playing bar: open the matched album
+    els['now-playing-open'].addEventListener('click', () => {
+      const albumId = els['now-playing-open'].dataset.albumId;
+      if (albumId) openDetail(Number(albumId));
     });
 
     // Rating widget
@@ -773,11 +814,14 @@
       return;
     }
     await loadHaStatus();
-    await loadMaStatus();
     els['total-count'].textContent = String(state.albums.length);
     renderDecadeChips();
     updateHeader();
     applyFilters();
+    await loadNowPlaying();
+    window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') loadNowPlaying();
+    }, 3000);
   }
 
   init();

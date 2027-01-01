@@ -9,10 +9,9 @@ required at runtime.
 
 Runs either as a **Home Assistant App (add-on)** with Ingress, or standalone with Docker Compose.
 In Home Assistant it connects to **Music Assistant** automatically: one click plays an album on
-your speakers or the phone's local player, albums are marked as heard in the background once you
-listened to them, and two **Music Assistant playlists** (`1001 Albums – Unheard` and
-`1001 Albums – Heard`) are kept in sync so the list is directly playable inside the Music
-Assistant apps.
+your speakers or on the phone, albums are marked as heard in the background once you listened
+to them, and a now-playing bar shows what is (or was last) playing — including the album and
+position where playback stopped.
 
 ## Features
 
@@ -22,12 +21,12 @@ Assistant apps.
   and marks an album as heard once ~80 % of its tracks were played (tracks count at 80 % of
   their duration). Albums already marked manually keep their original date/source.
 - **Play in Music Assistant**: start any album on one of your MA players right from the album page.
-- **Play on this phone**: on phones/tablets a link opens the Music Assistant mobile app and plays
+- **Play on this phone**: on phones/tablets a button opens the Music Assistant app and plays
   the album on its built-in local player (`musicassistant://app/play?...&player=local`).
-- **Music Assistant playlists** (optional, needs a Music Assistant token): two native MA
-  playlists — `1001 Albums – Unheard` and `1001 Albums – Heard` — stay in sync with your
-  progress, so you can browse and play the list directly in the Music Assistant app on any
-  player (phone local player, speakers, …).
+- **Now playing bar**: shows the album and track currently playing on a Music Assistant player,
+  with state (Playing / Paused / Stopped), player name and progress. When playback stops in the
+  middle of an album, the bar keeps showing that album, the track and the position where it
+  stopped (also after an app restart). Clicking the bar opens the matched album.
 - **Ratings**: 0.5–5.0 stars in half-star steps (mouse, touch or keyboard). Rating an album
   automatically marks it heard; clearing the rating keeps the heard state.
 - **Notes**: free-text notes per album, saved automatically.
@@ -51,19 +50,28 @@ Notes:
   add-on port directly.
 - State lives in the app's `/data` directory and is included in Home Assistant backups.
 - The add-on is built locally by Home Assistant from this repository.
-- The add-on declares `homeassistant_api: true` and `hassio_api: true`; Supervisor then injects
-  a token automatically and the app talks to Home Assistant Core (`http://supervisor/core/api`)
-  and can discover the Music Assistant add-on. The Home Assistant side needs no configuration.
+- The add-on declares `homeassistant_api: true`; Supervisor then injects a token automatically
+  and the app talks to Home Assistant Core (`http://supervisor/core/api`). There is nothing to
+  configure — no tokens, no URLs, no settings page.
 
-### Music Assistant integration (automatic)
+### Music Assistant integration
 
 When the Home Assistant Music Assistant integration is set up with at least one player:
 
 - **Play** — the album page shows *Play in Music Assistant*. The app calls the
   `music_assistant.play_media` action with `spotify://album/<id>` on the selected player. With
   one player there is no picker; with several, the picker remembers your last choice in the
-  browser. The player list refreshes whenever the album dialog opens, so ephemeral players
-  (phone local player, web player) show up when they become available.
+  browser. The player list refreshes whenever the album dialog opens and when the app regains
+  focus, so ephemeral players (phone local player, web player) show up when available.
+- **Play on this phone** — shown on phones/tablets: a deep link that opens the Music Assistant
+  mobile app and plays the album on its built-in local player. Works whenever the MA app is
+  installed on the device.
+- **Now playing** — the auto-heard poller feeds every Home Assistant poll into the now-playing
+  snapshot (`/api/now-playing`): album (matched to the catalogue), track, artist, player,
+  state and position. Playing and paused are live; when the player stops, the snapshot freezes
+  at that moment (kept in SQLite, so it survives restarts). The UI polls it every 3 s and shows
+  the bar above the album grid. Media that doesn't match a catalogue album is still shown by
+  its raw title/album/artist without a link.
 - **Player discovery** only lists available Music Assistant entities with
   `device_class: speaker` (Music Assistant dashboard displays are `tv` and are ignored). Stale
   duplicate entities are skipped: if valid duplicates share the same name, the canonical entity
@@ -80,48 +88,14 @@ When the Home Assistant Music Assistant integration is set up with at least one 
   auto-marked — the manual toggle and rating still work.
 - The view catches up automatically when the app/tab regains focus (it re-fetches progress).
 - Albums already marked heard keep their original date and source (`manual`, `rating` or `auto`).
+- For phone playback to be auto-detected, the phone's local player must be visible to Home
+  Assistant: in Music Assistant → Settings → Players → *your phone* → General Settings, enable
+  **Expose this player to Home Assistant** (and turn off *Hide this player in the user interface*
+  if you want to pick it in the app's player list).
 
-### Music Assistant playlists (optional, one-time token)
-
-To get the list into the Music Assistant apps as native playlists:
-
-1. In Music Assistant create a long-lived access token: **Settings → Profile → Long-lived access
-   tokens**.
-2. In Home Assistant open the add-on: **Settings → Apps → 1001 Albums → Configuration**.
-   - `ma_token`: paste the token (masked field).
-   - `ma_url`: leave empty to auto-detect the Music Assistant add-on via Supervisor. If discovery
-     is not possible the app falls back to the official Music Assistant add-on's internal address
-     (`http://d5369777-music-assistant:8095`); set `ma_url` if your Music Assistant runs elsewhere
-     (for example `http://homeassistant.local:8095`).
-3. Save (Home Assistant restarts the add-on). The log then shows
-   `Music Assistant playlist sync enabled: 1001 Albums – Unheard / 1001 Albums – Heard`.
-
-What happens then:
-
-- The app finds or creates the two Music Assistant library playlists (Music Assistant's built-in
-  provider, so they appear in the Music Assistant apps under Playlists and can be played on any
-  MA player, including the phone's local player).
-- Every album available on Spotify goes into `1001 Albums – Unheard`; when it becomes heard
-  (manually, by rating, or automatically) its tracks are moved to `1001 Albums – Heard`. Un-hearing
-  moves them back. The two albums that are not on Spotify stay out of the playlists.
-- Adding is fast: albums are passed to Music Assistant as album URIs in batches of 25 and Music
-  Assistant expands them into tracks in its own background tasks (watch the playlist fill up in
-  the Music Assistant app). The album dialog shows `syncing x/y albums…` while a sync pass runs.
-  Track lists are only resolved through Music Assistant (and cached in SQLite) when an album has
-  to be removed from a playlist again; later syncs only move the albums that changed.
-- If Music Assistant is temporarily unreachable or Spotify is unavailable, changes stay pending
-  and are retried automatically; the album dialog shows a "sync problem — …" line and the
-  add-on log contains the Music Assistant error.
-- The playlists are managed by the app — manual edits may be overwritten on the next change.
-  Deleting a playlist is fine: it is recreated on the next sync (empty at first, then refilled
-  from the current heard state on following syncs as albums change).
-
-Without a Music Assistant token, the playlist sync is skipped and the app logs why; everything
-else keeps working.
-
-Without Home Assistant (standalone Docker Compose), the Home Assistant and Music Assistant
-features are disabled and the app works as a checklist. For local development you can set the
-environment variables below.
+Without Home Assistant (standalone Docker Compose), these features are disabled and the app
+works as a checklist. For local development against a real Home Assistant you can set
+`HA_API_URL` and `HA_TOKEN` (see Configuration).
 
 ## Quick start with Docker Compose
 
@@ -157,19 +131,12 @@ Browser (static SPA: index.html + app.js + styles.css)
 FastAPI (app/main.py)  ──►  SQLite (DATA_DIR/app.db)
    │                         ▲
    │                         ├── auto_heard.py: marks albums heard from MA playback
-   │                         └── ma_playlists.py: syncs Unheard/Heard MA playlists
+   │                         └── playback.py:   now-playing / last-played snapshot
    │
-   ├── Home Assistant Core REST API (app/ha.py, via Supervisor token in the HA App)
-   │     ├── music_assistant.play_media   (Play button)
-   │     ├── music_assistant.get_queue    (album track count)
-   │     └── /states + template           (players, now-playing progress)
-   │
-   └── Music Assistant websocket API (app/ma.py, optional token)
-         ├── music/albums/album_tracks            (resolve + cache album tracks)
-         ├── music/playlists/create_playlist      (ensure Unheard/Heard playlists)
-         ├── music/playlists/playlist_tracks      (current playlist contents)
-         ├── music/playlists/add_playlist_tracks
-         └── music/playlists/remove_playlist_tracks
+   └── Home Assistant Core REST API (app/ha.py, via Supervisor token in the HA App)
+         ├── music_assistant.play_media   (Play button)
+         ├── music_assistant.get_queue    (album track count)
+         └── /states + template           (players, now-playing progress)
 ```
 
 - `albums.json` is the read-only catalogue (public data) and ships with the app.
@@ -199,17 +166,15 @@ browser; covers are not stored locally.
 
 ### `DATA_DIR/app.db`
 
-SQLite database with four tables:
+SQLite database with three tables:
 
 - `albums` — mirror of `albums.json`, upserted on every start (so updating `albums.json` and
   restarting refreshes metadata without touching progress).
 - `progress` — one row per album you have interacted with: `heard_at` (ISO-8601 UTC or `NULL`),
   `heard_source` (`manual`, `rating`, `auto` or `NULL`), `rating` (`0.5`–`5.0` or `NULL`),
   `notes`, `updated_at`.
-- `playlist_state` — last Music Assistant playlist bucket (`unheard` / `heard`) an album was
-  synced to; albums whose heard state differs are the pending sync work.
-- `album_tracks` — cached track URIs per album, resolved lazily through Music Assistant when an
-  album is removed from a playlist.
+- `settings` — key/value JSON store; currently the last playback snapshot (`last_playback`)
+  used by the now-playing bar.
 
 In-flight listening progress (which tracks of a currently playing album were heard) is kept in
 memory only, so a restart in the middle of an album starts counting that album from zero.
@@ -226,9 +191,8 @@ All responses are JSON. Relative paths shown; prefix with the app base URL.
 | `PATCH` | `api/albums/{id}/progress` | Update `heard`, `rating` and/or `notes`; returns the updated album |
 | `GET` | `api/stats` | Aggregate progress stats |
 | `GET` | `api/ha/status` | `{"available": bool, "players": [{"entity_id", "name", "state"}]}` |
+| `GET` | `api/now-playing` | Current/last playback snapshot (see below) |
 | `POST` | `api/albums/{id}/play` | Play the album in Music Assistant (body `{"player": "<entity_id>"}` optional with one player) |
-| `GET` | `api/ma/status` | Playlist sync status: `configured`, `pending`, `last_sync`, `last_error`, playlist names |
-| `POST` | `api/ma/sync` | Ask the background worker to run a playlist sync immediately |
 
 Album object (from `GET`/`PATCH`):
 
@@ -272,24 +236,34 @@ Errors: `400` for albums not on Spotify, unknown or missing player (with multipl
 `404` unknown album / no MA players, `502` Home Assistant error, `503` Home Assistant API not
 available.
 
-`GET api/ma/status` example:
+`GET api/now-playing` example while playing:
 
 ```json
 {
   "configured": true,
-  "unheard_playlist": "1001 Albums – Unheard",
-  "heard_playlist": "1001 Albums – Heard",
-  "pending": 0,
-  "last_sync": "2027-01-01T18:00:00+00:00",
-  "last_error": null,
-  "phase": null,
-  "total": 0,
-  "done": 0
+  "active": true,
+  "state": "playing",
+  "player": {"entity_id": "media_player.living_room", "name": "Living Room"},
+  "album": {"id": 1, "album": "In The Wee Small Hours", "artist": "Frank Sinatra", "cover_url": "https://…"},
+  "media": {
+    "title": "In the Wee Small Hours of the Morning",
+    "artist": "Frank Sinatra",
+    "album_name": "In the Wee Small Hours",
+    "content_id": "spotify://track/…",
+    "duration": 180.0,
+    "position": 41.0,
+    "position_updated_at": "2027-01-01T18:00:00+00:00",
+    "elapsed": 43.2
+  },
+  "observed_at": "2027-01-01T18:00:02+00:00"
 }
 ```
 
-`phase` (`removing` / `adding` / `null`), `total` and `done` show live progress while a sync
-pass is running; `pending` counts albums whose heard state differs from their synced playlist.
+- `state`: `playing`, `paused`, `stopped` (or `null` when nothing has been played yet).
+- When playback stops, `active` becomes `false`, `state` becomes `stopped`, `stopped_at` is
+  added and `media.position` is frozen at the stop position (`elapsed` stays there).
+- `album` is `null` when the playing media does not match a catalogue album; the raw media
+  details are still returned.
 
 `GET api/stats` example:
 
@@ -308,8 +282,7 @@ pass is running; `pending` counts albums whose heard state differs from their sy
 
 ## Configuration
 
-In the Home Assistant App the only options are the optional Music Assistant fields
-(`ma_token`, `ma_url`) described above. Environment variables are for standalone runs / local
+The Home Assistant App has no options. Environment variables are for standalone runs / local
 development:
 
 | Variable | Default | Description |
@@ -318,13 +291,7 @@ development:
 | `ALBUMS_JSON` | `1001_albums/albums.json` | Path to the album catalogue. Docker uses `/app/albums.json`. |
 | `HA_API_URL` | `http://supervisor/core/api` | Home Assistant Core API base URL (dev override). |
 | `HA_TOKEN` | `$SUPERVISOR_TOKEN` | Home Assistant API token (dev override; the HA App gets the Supervisor token automatically). |
-| `HA_POLL_SECONDS` | `5` | How often the auto-heard task polls Home Assistant. |
-| `MA_URL` | add-on option `ma_url`, else Supervisor discovery | Music Assistant base URL (dev override). |
-| `MA_TOKEN` | add-on option `ma_token` | Music Assistant long-lived token; when empty the playlist sync is disabled. |
-| `MA_SYNC_RETRY_SECONDS` | `60` | Retry interval while playlist changes are pending. |
-| `MA_SYNC_IDLE_SECONDS` | `600` | Re-check interval when nothing is pending. |
-| `OPTIONS_PATH` | `/data/options.json` | Where add-on options are read from (dev override). |
-| `SUPERVISOR_URL` | `http://supervisor` | Supervisor API base URL used for auto-discovery (dev override). |
+| `HA_POLL_SECONDS` | `5` | How often the auto-heard/now-playing task polls Home Assistant. |
 
 No secrets exist in the repository. `data.json` in the repository root is the original raw
 checklist and is not used by the app (it is git-ignored).
@@ -335,18 +302,18 @@ checklist and is not used by the app (it is git-ignored).
 .
 ├── repository.yaml        # Home Assistant App repository metadata
 ├── 1001_albums/           # the app (also the HA App / add-on folder)
-│   ├── config.yaml        # HA App configuration (Ingress, panel, homeassistant_api, options)
+│   ├── config.yaml        # HA App configuration (Ingress, panel, homeassistant_api)
 │   ├── icon.png           # HA App store icon
 │   ├── Dockerfile         # serves the app on port 8099
-│   ├── requirements.txt   # fastapi, uvicorn, httpx, websockets
+│   ├── requirements.txt   # fastapi, uvicorn, httpx
 │   ├── albums.json        # album catalogue with Spotify links + cover URLs (public data)
 │   └── app/
 │       ├── main.py        # FastAPI app: API routes + static file serving
-│       ├── database.py    # SQLite schema, seeding, progress updates, stats, playlist state
+│       ├── database.py    # SQLite schema, seeding, progress updates, stats, settings
 │       ├── ha.py          # Home Assistant Core REST client (players, play, queue, states)
+│       ├── album_match.py # normalize titles/artists, match playing media to the catalogue
 │       ├── auto_heard.py  # background album completion detection (via Home Assistant)
-│       ├── ma.py          # Music Assistant websocket client + config/discovery
-│       ├── ma_playlists.py# background sync of the Unheard/Heard Music Assistant playlists
+│       ├── playback.py    # now-playing / last-played snapshot (live + frozen on stop)
 │       └── static/        # index.html, styles.css, app.js, favicon.svg (no build step)
 ├── data/                  # runtime state for Docker Compose (git-ignored): app.db
 ├── docker-compose.yml     # standalone deployment
@@ -359,21 +326,17 @@ checklist and is not used by the app (it is git-ignored).
 - There is no frontend build: edit `app/static/*` and reload the browser.
 - The UI filters and sorts the catalogue client-side after one `GET api/albums` call.
 - Updating `albums.json` and restarting the app refreshes metadata while preserving progress.
-  Old databases are migrated automatically (`cover_url` and `heard_source` columns; the new
-  playlist tables are created if missing).
-- Auto-heard/play can be tested without Home Assistant by pointing `HA_API_URL` / `HA_TOKEN` at
-  the Home Assistant REST endpoints (the app only uses `/template`, `/states` and
-  `/services/music_assistant/{play_media,get_queue}`).
-- Playlist sync can be tested against the Music Assistant websocket API; the app only uses the
-  `auth`, `music/albums/album_tracks` and `music/playlists/*` commands listed in *How it works*.
-  Albums are added as album URIs (`spotify://album/<id>`) and expanded server-side by Music
-  Assistant; track URIs are only fetched for albums that leave a playlist.
+  Old databases are migrated automatically (`cover_url` and `heard_source` columns; the
+  `settings` table is created if missing).
+- Playback, now-playing and auto-heard can be tested without Home Assistant by pointing
+  `HA_API_URL` / `HA_TOKEN` at the Home Assistant REST endpoints (the app only uses
+  `/template`, `/states` and `/services/music_assistant/{play_media,get_queue}`).
 
 ## Roadmap
 
-- **Home Assistant sensors & notifications**: heard count, average rating, random unheard pick,
-  "you finished album X — rate it?".
-- Optional rating buckets for the Music Assistant playlists (e.g. 5-star playlist).
+- **Random unheard pick**: a "play a random unheard album" button (with optional decade filter).
+- **"Rate what you just finished"** prompt when auto-heard triggers.
+- **Home Assistant sensors**: heard count, average rating, last heard album.
 
 ## Data sources
 
