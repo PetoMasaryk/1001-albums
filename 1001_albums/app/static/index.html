@@ -88,6 +88,7 @@
       <div class="detail__links">
         <a id="detail-spotify" class="button button--spotify" target="_blank" rel="noopener">Open in Spotify</a>
         <button type="button" class="button button--play" id="detail-play" hidden>Play in Music Assistant</button>
+        <a id="detail-play-phone" class="button button--phone" hidden>Play on this phone</a>
         <select id="player-select" class="player-select" aria-label="Music Assistant player" hidden></select>
         <span id="detail-spotify-note" class="detail__spotify-note" hidden></span>
       </div>
@@ -120,6 +121,8 @@
         <textarea id="notes" rows="3" maxlength="10000" placeholder="What did you think of it?"></textarea>
         <span class="notes-status" id="notes-status" aria-live="polite"></span>
       </div>
+
+      <p class="detail__ma" id="ma-status" hidden></p>
     </div>
   </div>
 </dialog>

@@ -602,6 +602,12 @@ textarea::placeholder {
   color: var(--accent-contrast);
 }
 
+.button--phone {
+  background: transparent;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .button:disabled {
   opacity: 0.6;
   cursor: default;
@@ -801,6 +807,14 @@ textarea:focus {
   min-height: 1.1em;
   font-size: 0.76rem;
   color: var(--muted);
+}
+
+.detail__ma {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* ------------------------------------------------------------------- toast */

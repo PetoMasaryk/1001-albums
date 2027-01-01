@@ -49,6 +49,19 @@ CREATE TABLE IF NOT EXISTS progress (
     notes        TEXT NOT NULL DEFAULT '',
     updated_at   TEXT NOT NULL
 );
+
+-- Music Assistant playlist sync (optional feature):
+-- playlist_state remembers in which MA playlist an album was last placed.
+CREATE TABLE IF NOT EXISTS playlist_state (
+    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+    bucket   TEXT NOT NULL           -- 'unheard' | 'heard'
+);
+
+-- Cache of track URIs per album, resolved once through Music Assistant.
+CREATE TABLE IF NOT EXISTS album_tracks (
+    album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+    uris     TEXT NOT NULL           -- JSON array of track URIs
+);
 """
 
 ALBUM_SELECT = """
@@ -291,3 +304,74 @@ def stats() -> dict[str, Any]:
         ],
         "by_rating": {f"{row['rating']:g}": row["count"] for row in ratings},
     }
+
+
+# ------------------------------------------------------- Music Assistant sync
+
+
+def playlist_plan() -> list[dict[str, Any]]:
+    """Albums available on Spotify with their desired and last synced playlist bucket."""
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT a.id, a.album, a.artist, a.spotify_id, p.heard_at, s.bucket
+            FROM albums a
+            LEFT JOIN progress p ON p.album_id = a.id
+            LEFT JOIN playlist_state s ON s.album_id = a.id
+            WHERE a.spotify_id IS NOT NULL
+            ORDER BY a.id
+            """
+        ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "album": row["album"],
+            "artist": row["artist"],
+            "spotify_id": row["spotify_id"],
+            "heard": row["heard_at"] is not None,
+            "bucket": row["bucket"],
+        }
+        for row in rows
+    ]
+
+
+def playlist_pending_count() -> int:
+    """Number of albums whose playlist bucket differs from their heard state."""
+    return sum(
+        1
+        for row in playlist_plan()
+        if row["bucket"] != ("heard" if row["heard"] else "unheard")
+    )
+
+
+def set_playlist_bucket(album_id: int, bucket: str) -> None:
+    """Remember that an album was placed in the given Music Assistant playlist."""
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO playlist_state (album_id, bucket) VALUES (?, ?)
+            ON CONFLICT(album_id) DO UPDATE SET bucket = excluded.bucket
+            """,
+            (album_id, bucket),
+        )
+
+
+def get_album_track_uris(album_id: int) -> list[str] | None:
+    """Cached track URIs for an album, or None when they were never resolved."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT uris FROM album_tracks WHERE album_id = ?", (album_id,)
+        ).fetchone()
+    return json.loads(row["uris"]) if row else None
+
+
+def save_album_track_uris(album_id: int, uris: list[str]) -> None:
+    """Cache the track URIs of an album (also when the album is not playable)."""
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO album_tracks (album_id, uris) VALUES (?, ?)
+            ON CONFLICT(album_id) DO UPDATE SET uris = excluded.uris
+            """,
+            (album_id, json.dumps(uris)),
+        )

@@ -21,7 +21,7 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import Any
 
-from . import database, ha
+from . import database, ha, ma, ma_playlists
 
 log = logging.getLogger("uvicorn.error")
 
@@ -215,6 +215,8 @@ class AutoHeardTracker:
                     played,
                     total,
                 )
+                if ma.configured():
+                    ma_playlists.notify()
 
 
 async def run_loop() -> None:

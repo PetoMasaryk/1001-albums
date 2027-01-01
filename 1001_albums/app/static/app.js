@@ -20,6 +20,8 @@
     notesStatusTimer: null,
     failedCovers: new Set(),
     ha: { available: false, players: [] }, // Home Assistant / Music Assistant status
+    ma: { configured: false, pending: null, last_sync: null, last_error: null },
+    maStatusTimer: null,
     playPending: false,
   };
 
@@ -29,13 +31,15 @@
     'search', 'heard-filter', 'rating-filter', 'sort', 'decade-chips', 'results-info', 'grid',
     'empty-state', 'detail', 'detail-close', 'detail-cover-img', 'detail-meta', 'detail-title',
     'detail-artist', 'detail-tags', 'detail-spotify', 'detail-spotify-note', 'detail-play',
-    'player-select', 'stars', 'stars-base', 'stars-fill', 'rating-value', 'rating-clear',
-    'heard-toggle', 'heard-label', 'heard-date', 'notes', 'notes-status', 'card-template',
+    'detail-play-phone', 'player-select', 'stars', 'stars-base', 'stars-fill', 'rating-value',
+    'rating-clear', 'heard-toggle', 'heard-label', 'heard-date', 'notes', 'notes-status',
+    'ma-status', 'card-template',
   ];
   for (const id of elementIds) els[id] = document.getElementById(id);
 
   const STAR_PATH = 'M12 2.6l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.45 6.2 20.5l1.1-6.47L2.6 9.45l6.5-.95L12 2.6z';
   const PLAYER_STORAGE_KEY = '1001-albums:player';
+  const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
   // ---------------------------------------------------------------- helpers
 
@@ -428,6 +432,7 @@
     els['heard-date'].textContent = heardDate;
 
     renderPlayControls(album);
+    renderMaStatus();
     setStarsVisual(album.rating);
   }
 
@@ -460,6 +465,8 @@
     if (now - lastRefresh < 5000) return;
     lastRefresh = now;
     refreshAlbums();
+    refreshHaStatusInBackground();
+    refreshMaStatusInBackground();
   }
 
   /** Load Home Assistant / Music Assistant availability and player list. */
@@ -473,6 +480,55 @@
     } catch (_) {
       state.ha = { available: false, players: [] };
     }
+  }
+
+  /** Refresh Home Assistant players in the background (players come and go). */
+  function refreshHaStatusInBackground() {
+    loadHaStatus().then(() => {
+      if (state.currentId == null) return;
+      const album = currentAlbum();
+      if (album) renderPlayControls(album);
+    });
+  }
+
+  /** Load the Music Assistant playlist sync status. */
+  async function loadMaStatus() {
+    try {
+      state.ma = await api('api/ma/status');
+    } catch (_) {
+      /* keep the previous status */
+    }
+  }
+
+  function refreshMaStatusInBackground() {
+    loadMaStatus().then(() => {
+      if (state.currentId != null) renderMaStatus();
+    });
+  }
+
+  function renderMaStatus() {
+    const el = els['ma-status'];
+    const status = state.ma || {};
+    if (!status.configured) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    let text = 'Music Assistant playlists: ';
+    if (status.last_error) {
+      text += `sync problem — ${status.last_error}`;
+    } else if ((status.pending || 0) > 0) {
+      const count = status.pending;
+      text += `syncing ${count} album${count === 1 ? '' : 's'}…`;
+    } else {
+      text += 'up to date';
+      if (status.last_sync) {
+        const time = new Date(status.last_sync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        text += ` · last synced ${time}`;
+      }
+    }
+    el.textContent = text;
+    el.hidden = false;
   }
 
   function selectedPlayer() {
@@ -489,6 +545,18 @@
     const canPlay = available && players.length > 0 && Boolean(album.spotify_id);
     const playButton = els['detail-play'];
     const select = els['player-select'];
+    const phoneLink = els['detail-play-phone'];
+
+    // On a phone/tablet with the Music Assistant app installed, let the MA app play the
+    // album on its built-in local player (deep link documented by the MA mobile app).
+    if (IS_MOBILE && album.spotify_id) {
+      const uri = encodeURIComponent(`spotify://album/${album.spotify_id}`);
+      phoneLink.href = `musicassistant://app/play?uri=${uri}&player=local&option=replace`;
+      phoneLink.hidden = false;
+    } else {
+      phoneLink.hidden = true;
+      phoneLink.removeAttribute('href');
+    }
 
     playButton.hidden = !canPlay;
     playButton.disabled = !canPlay || state.playPending;
@@ -549,6 +617,12 @@
     renderDetail(album);
     if (!els.detail.open) els.detail.showModal();
     document.body.classList.add('modal-open');
+
+    // Players and playlist sync status change in the background: refresh them while open.
+    refreshHaStatusInBackground();
+    refreshMaStatusInBackground();
+    window.clearInterval(state.maStatusTimer);
+    state.maStatusTimer = window.setInterval(refreshMaStatusInBackground, 3000);
   }
 
   async function toggleHeard() {
@@ -609,6 +683,8 @@
     });
     els.detail.addEventListener('close', async () => {
       document.body.classList.remove('modal-open');
+      window.clearInterval(state.maStatusTimer);
+      state.maStatusTimer = null;
       const id = state.currentId;
       await flushNotes();
       if (state.currentId === id) state.currentId = null;
@@ -695,6 +771,7 @@
       return;
     }
     await loadHaStatus();
+    await loadMaStatus();
     els['total-count'].textContent = String(state.albums.length);
     renderDecadeChips();
     updateHeader();
