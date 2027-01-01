@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>1001 Albums</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="brand">
+      <span class="brand__badge" aria-hidden="true">1001</span>
+      <div>
+        <h1 class="brand__title">Albums to hear before you die</h1>
+        <p class="brand__subtitle">Your listening companion</p>
+      </div>
+    </div>
+    <div class="progress">
+      <div class="progress__labels">
+        <span><strong id="heard-count">0</strong> of <span id="total-count">0</span> heard</span>
+        <span id="heard-percent">0 % heard</span>
+        <span id="average-rating" hidden></span>
+      </div>
+      <div class="progress__track" id="progressbar" role="progressbar" aria-label="Albums heard" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="progress__fill" id="progress-fill"></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <section class="toolbar" aria-label="Search and filters">
+    <div class="toolbar__row">
+      <label class="search">
+        <svg class="search__icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="16.5" y1="16.5" x2="21" y2="21"></line>
+        </svg>
+        <input id="search" type="search" placeholder="Search artist, album, genre…" autocomplete="off" aria-label="Search albums">
+      </label>
+      <select id="heard-filter" aria-label="Filter by heard state">
+        <option value="all">All albums</option>
+        <option value="heard">Heard</option>
+        <option value="unheard">Unheard</option>
+      </select>
+      <select id="rating-filter" aria-label="Filter by rating">
+        <option value="all">Any rating</option>
+        <option value="unrated">Unrated</option>
+        <option value="5">5★</option>
+        <option value="4.5">4.5★ and up</option>
+        <option value="4">4★ and up</option>
+        <option value="3">3★ and up</option>
+        <option value="2">2★ and up</option>
+      </select>
+      <select id="sort" aria-label="Sort albums">
+        <option value="list">List order</option>
+        <option value="rating">Highest rated</option>
+        <option value="artist">Artist A–Z</option>
+        <option value="year">Year</option>
+      </select>
+    </div>
+    <div class="decades" id="decade-chips" role="group" aria-label="Filter by decade"></div>
+  </section>
+
+  <p class="results" id="results-info" aria-live="polite"></p>
+  <section class="grid" id="grid" aria-label="Albums"></section>
+  <p class="empty" id="empty-state" hidden>No albums match your filters.</p>
+</main>
+
+<dialog class="detail" id="detail" aria-labelledby="detail-title">
+  <button type="button" class="detail__close" id="detail-close" aria-label="Close">×</button>
+  <div class="detail__layout">
+    <div class="detail__cover">
+      <span class="detail__placeholder" aria-hidden="true">♪</span>
+      <img id="detail-cover-img" alt="" referrerpolicy="no-referrer">
+    </div>
+    <div class="detail__content">
+      <p class="detail__kicker" id="detail-meta"></p>
+      <h2 class="detail__title" id="detail-title"></h2>
+      <p class="detail__artist" id="detail-artist"></p>
+      <ul class="detail__tags" id="detail-tags"></ul>
+
+      <div class="detail__links">
+        <a id="detail-spotify" class="button button--spotify" target="_blank" rel="noopener">Open in Spotify</a>
+        <span id="detail-spotify-note" class="detail__spotify-note" hidden></span>
+      </div>
+
+      <div class="detail__field">
+        <span class="detail__label" id="rating-label">Your rating</span>
+        <div class="rating">
+          <div class="stars" id="stars" role="slider" tabindex="0" aria-labelledby="rating-label" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+            <div class="stars__base" id="stars-base" aria-hidden="true"></div>
+            <div class="stars__fill" id="stars-fill" aria-hidden="true"></div>
+          </div>
+          <span class="rating__value" id="rating-value">Not rated</span>
+          <button type="button" class="link-button" id="rating-clear" hidden>Clear</button>
+        </div>
+      </div>
+
+      <div class="detail__field">
+        <span class="detail__label">Heard</span>
+        <div class="heard-row">
+          <button type="button" class="toggle" id="heard-toggle" aria-pressed="false">
+            <span class="toggle__icon" aria-hidden="true"></span>
+            <span id="heard-label">Mark as heard</span>
+          </button>
+          <span class="heard-date" id="heard-date"></span>
+        </div>
+      </div>
+
+      <div class="detail__field">
+        <label class="detail__label" for="notes">Notes</label>
+        <textarea id="notes" rows="3" maxlength="10000" placeholder="What did you think of it?"></textarea>
+        <span class="notes-status" id="notes-status" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<template id="card-template">
+  <article class="card" tabindex="0" role="button">
+    <div class="card__cover">
+      <span class="card__placeholder" aria-hidden="true">♪</span>
+      <img class="card__img" alt="" referrerpolicy="no-referrer">
+      <span class="card__heard" aria-hidden="true">✓</span>
+    </div>
+    <div class="card__body">
+      <h2 class="card__title"></h2>
+      <p class="card__artist"></p>
+      <p class="card__rating" hidden></p>
+    </div>
+  </article>
+</template>
+
+</body>
+</html>

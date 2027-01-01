@@ -1,0 +1,11 @@
+services:
+  albums:
+    build: .
+    container_name: 1001-albums
+    ports:
+      - "8088:8080"
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

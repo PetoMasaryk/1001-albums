@@ -1,0 +1,13 @@
+# Personal data and runtime state – never commit
+data.json
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+
+# Local development
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
