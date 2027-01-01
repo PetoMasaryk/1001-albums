@@ -41,17 +41,18 @@ CREATE TABLE IF NOT EXISTS albums (
 );
 
 CREATE TABLE IF NOT EXISTS progress (
-    album_id   INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
-    heard_at   TEXT,                 -- ISO-8601 UTC timestamp, NULL = not heard yet
-    rating     REAL                  -- 0.5 .. 5.0 in 0.5 steps, NULL = unrated
-               CHECK (rating IS NULL OR (rating >= 0.5 AND rating <= 5.0)),
-    notes      TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
+    album_id     INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+    heard_at     TEXT,               -- ISO-8601 UTC timestamp, NULL = not heard yet
+    heard_source TEXT,               -- 'manual' | 'rating' | 'auto', NULL = not heard
+    rating       REAL                -- 0.5 .. 5.0 in 0.5 steps, NULL = unrated
+                 CHECK (rating IS NULL OR (rating >= 0.5 AND rating <= 5.0)),
+    notes        TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL
 );
 """
 
 ALBUM_SELECT = """
-SELECT a.*, p.heard_at, p.rating, p.notes
+SELECT a.*, p.heard_at, p.heard_source, p.rating, p.notes
 FROM albums a
 LEFT JOIN progress p ON p.album_id = a.id
 """
@@ -91,9 +92,12 @@ def init_db() -> None:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring databases created by older versions up to the current schema."""
-    columns = {row["name"] for row in conn.execute("PRAGMA table_info(albums)")}
-    if "cover_url" not in columns:
+    album_columns = {row["name"] for row in conn.execute("PRAGMA table_info(albums)")}
+    if "cover_url" not in album_columns:
         conn.execute("ALTER TABLE albums ADD COLUMN cover_url TEXT")
+    progress_columns = {row["name"] for row in conn.execute("PRAGMA table_info(progress)")}
+    if "heard_source" not in progress_columns:
+        conn.execute("ALTER TABLE progress ADD COLUMN heard_source TEXT")
 
 
 def _seed_albums(conn: sqlite3.Connection) -> None:
@@ -155,6 +159,7 @@ def _album_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "source_url": row["source_url"],
         "heard": row["heard_at"] is not None,
         "heard_at": row["heard_at"],
+        "heard_source": row["heard_source"],
         "rating": row["rating"],
         "notes": row["notes"] or "",
     }
@@ -174,12 +179,18 @@ def get_album(album_id: int) -> dict[str, Any] | None:
     return _album_from_row(row) if row else None
 
 
-def update_progress(album_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+def update_progress(
+    album_id: int, changes: dict[str, Any], source: str | None = None
+) -> dict[str, Any] | None:
     """Apply a partial progress update and return the updated album.
 
     ``changes`` may contain any of ``heard`` (bool), ``rating`` (float|None) and
     ``notes`` (str|None). Setting a rating on an album that is not marked as heard
     also marks it heard, because only heard albums can be rated.
+
+    ``source`` records how an album became heard: ``manual`` (default for ``heard``),
+    ``rating`` (default when a rating implies heard) or ``auto`` (background detection).
+    An album that is already heard keeps its original date and source.
     """
     with connect() as conn:
         exists = conn.execute("SELECT 1 FROM albums WHERE id = ?", (album_id,)).fetchone()
@@ -187,38 +198,45 @@ def update_progress(album_id: int, changes: dict[str, Any]) -> dict[str, Any] | 
             return None
 
         current = conn.execute(
-            "SELECT heard_at, rating, notes FROM progress WHERE album_id = ?", (album_id,)
+            "SELECT heard_at, heard_source, rating, notes FROM progress WHERE album_id = ?",
+            (album_id,),
         ).fetchone()
         heard_at = current["heard_at"] if current else None
+        heard_source = current["heard_source"] if current else None
         rating = current["rating"] if current else None
         notes = current["notes"] if current else ""
         now = utcnow()
 
         if "heard" in changes:
             if changes["heard"]:
-                heard_at = heard_at or now  # keep the original date when already heard
+                if heard_at is None:
+                    heard_at = now
+                    heard_source = source or "manual"
             else:
                 heard_at = None
+                heard_source = None
 
         if "rating" in changes:
             rating = changes["rating"]
             if rating is not None and heard_at is None:
                 heard_at = now
+                heard_source = source or "rating"
 
         if "notes" in changes:
             notes = changes["notes"] or ""
 
         conn.execute(
             """
-            INSERT INTO progress (album_id, heard_at, rating, notes, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO progress (album_id, heard_at, heard_source, rating, notes, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(album_id) DO UPDATE SET
-                heard_at   = excluded.heard_at,
-                rating     = excluded.rating,
-                notes      = excluded.notes,
-                updated_at = excluded.updated_at
+                heard_at     = excluded.heard_at,
+                heard_source = excluded.heard_source,
+                rating       = excluded.rating,
+                notes        = excluded.notes,
+                updated_at   = excluded.updated_at
             """,
-            (album_id, heard_at, rating, notes, now),
+            (album_id, heard_at, heard_source, rating, notes, now),
         )
         row = conn.execute(ALBUM_SELECT + " WHERE a.id = ?", (album_id,)).fetchone()
     return _album_from_row(row)

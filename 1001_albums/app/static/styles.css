@@ -597,6 +597,21 @@ textarea::placeholder {
   color: #06180c;
 }
 
+.button--play {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.player-select {
+  height: 38px;
+  max-width: 180px;
+}
+
 .detail__spotify-note {
   font-size: 0.82rem;
   color: var(--muted);

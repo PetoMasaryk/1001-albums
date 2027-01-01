@@ -19,6 +19,8 @@
     notesDirty: false,
     notesStatusTimer: null,
     failedCovers: new Set(),
+    ha: { available: false, players: [] }, // Home Assistant / Music Assistant status
+    playPending: false,
   };
 
   const els = {};
@@ -26,13 +28,14 @@
     'heard-count', 'total-count', 'heard-percent', 'average-rating', 'progressbar', 'progress-fill',
     'search', 'heard-filter', 'rating-filter', 'sort', 'decade-chips', 'results-info', 'grid',
     'empty-state', 'detail', 'detail-close', 'detail-cover-img', 'detail-meta', 'detail-title',
-    'detail-artist', 'detail-tags', 'detail-spotify', 'detail-spotify-note', 'stars', 'stars-base',
-    'stars-fill', 'rating-value', 'rating-clear', 'heard-toggle', 'heard-label', 'heard-date',
-    'notes', 'notes-status', 'card-template',
+    'detail-artist', 'detail-tags', 'detail-spotify', 'detail-spotify-note', 'detail-play',
+    'player-select', 'stars', 'stars-base', 'stars-fill', 'rating-value', 'rating-clear',
+    'heard-toggle', 'heard-label', 'heard-date', 'notes', 'notes-status', 'card-template',
   ];
   for (const id of elementIds) els[id] = document.getElementById(id);
 
   const STAR_PATH = 'M12 2.6l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.45 6.2 20.5l1.1-6.47L2.6 9.45l6.5-.95L12 2.6z';
+  const PLAYER_STORAGE_KEY = '1001-albums:player';
 
   // ---------------------------------------------------------------- helpers
 
@@ -417,11 +420,120 @@
     els['heard-toggle'].classList.toggle('is-on', album.heard);
     els['heard-toggle'].setAttribute('aria-pressed', String(album.heard));
     els['heard-label'].textContent = album.heard ? 'Heard' : 'Mark as heard';
-    els['heard-date'].textContent = album.heard && album.heard_at
-      ? `since ${formatDate(album.heard_at)}`
-      : '';
+    let heardDate = '';
+    if (album.heard && album.heard_at) {
+      heardDate = `since ${formatDate(album.heard_at)}`;
+      if (album.heard_source === 'auto') heardDate += ' · auto-detected';
+    }
+    els['heard-date'].textContent = heardDate;
 
+    renderPlayControls(album);
     setStarsVisual(album.rating);
+  }
+
+  // ------------------------------------------------------- play in Music Assistant
+
+  let lastRefresh = 0;
+
+  /**
+   * Re-fetch the catalogue and progress from the backend. Auto-heard detection runs in
+   * the background on the server, so the view catches up when the app regains focus.
+   */
+  async function refreshAlbums() {
+    try {
+      const data = await api('api/albums');
+      state.albums = data.albums;
+      updateHeader();
+      applyFilters();
+      if (state.currentId != null) {
+        const album = currentAlbum();
+        if (album) renderDetail(album);
+      }
+    } catch (_) {
+      /* keep the current view when a background refresh fails */
+    }
+  }
+
+  function refreshOnFocus() {
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastRefresh < 5000) return;
+    lastRefresh = now;
+    refreshAlbums();
+  }
+
+  /** Load Home Assistant / Music Assistant availability and player list. */
+  async function loadHaStatus() {
+    try {
+      const data = await api('api/ha/status');
+      state.ha = {
+        available: Boolean(data.available),
+        players: Array.isArray(data.players) ? data.players : [],
+      };
+    } catch (_) {
+      state.ha = { available: false, players: [] };
+    }
+  }
+
+  function selectedPlayer() {
+    const { players } = state.ha;
+    if (!players.length) return null;
+    if (players.length === 1) return players[0].entity_id;
+    const chosen = els['player-select'].value || localStorage.getItem(PLAYER_STORAGE_KEY);
+    return players.some((player) => player.entity_id === chosen) ? chosen : players[0].entity_id;
+  }
+
+  /** Show the Play button / player picker when Home Assistant and a player are available. */
+  function renderPlayControls(album) {
+    const { available, players } = state.ha;
+    const canPlay = available && players.length > 0 && Boolean(album.spotify_id);
+    const playButton = els['detail-play'];
+    const select = els['player-select'];
+
+    playButton.hidden = !canPlay;
+    playButton.disabled = !canPlay || state.playPending;
+    if (!canPlay) {
+      select.hidden = true;
+      select.innerHTML = '';
+      return;
+    }
+    if (players.length > 1) {
+      const saved = localStorage.getItem(PLAYER_STORAGE_KEY);
+      const chosen = players.some((player) => player.entity_id === saved) ? saved : players[0].entity_id;
+      select.innerHTML = '';
+      for (const player of players) {
+        const option = document.createElement('option');
+        option.value = player.entity_id;
+        option.textContent = player.name;
+        option.selected = player.entity_id === chosen;
+        select.appendChild(option);
+      }
+      select.hidden = false;
+    } else {
+      select.hidden = true;
+      select.innerHTML = '';
+    }
+  }
+
+  async function playCurrentAlbum() {
+    const album = currentAlbum();
+    if (!album || state.playPending) return;
+    const player = selectedPlayer();
+    if (!player) return;
+    state.playPending = true;
+    els['detail-play'].disabled = true;
+    try {
+      const result = await api(`api/albums/${album.id}/play`, {
+        method: 'POST',
+        body: JSON.stringify({ player }),
+      });
+      toast(`Playing “${album.album}” on ${result.player_name}`);
+    } catch (error) {
+      toast(error.message || 'Could not start playback');
+    } finally {
+      state.playPending = false;
+      if (state.currentId === album.id) els['detail-play'].disabled = false;
+    }
   }
 
   async function openDetail(id) {
@@ -547,6 +659,12 @@
     // Heard toggle
     els['heard-toggle'].addEventListener('click', toggleHeard);
 
+    // Music Assistant playback
+    els['detail-play'].addEventListener('click', playCurrentAlbum);
+    els['player-select'].addEventListener('change', () => {
+      localStorage.setItem(PLAYER_STORAGE_KEY, els['player-select'].value);
+    });
+
     // Notes (auto-save half a second after typing stops, and on blur)
     els.notes.addEventListener('input', () => {
       state.notesDirty = true;
@@ -557,6 +675,10 @@
     els.notes.addEventListener('blur', () => {
       if (state.notesDirty) flushNotes();
     });
+
+    // Catch up on background changes (auto-heard) when the app regains focus
+    window.addEventListener('focus', refreshOnFocus);
+    document.addEventListener('visibilitychange', refreshOnFocus);
   }
 
   // ------------------------------------------------------------------ init
@@ -572,6 +694,7 @@
       els['empty-state'].hidden = false;
       return;
     }
+    await loadHaStatus();
     els['total-count'].textContent = String(state.albums.length);
     renderDecadeChips();
     updateHeader();

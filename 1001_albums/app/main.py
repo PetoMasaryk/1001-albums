@@ -3,19 +3,27 @@
 Serves the JSON API under ``/api`` and the static single-page UI from ``app/static``.
 All frontend URLs are relative, so the same app works behind Home Assistant Ingress
 (which mounts it under a path prefix) without any changes.
+
+When running as a Home Assistant App, the app uses the automatically injected
+Supervisor token to talk to Home Assistant Core: it discovers Music Assistant players,
+plays albums through them and runs a background task that marks albums as heard once
+enough of their tracks were played.
 """
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import database
+from . import auto_heard, database, ha
 
+log = logging.getLogger("uvicorn.error")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
@@ -45,13 +53,28 @@ class ProgressUpdate(BaseModel):
         return float(value)
 
 
+class PlayRequest(BaseModel):
+    """Which Music Assistant player should start playing the album."""
+
+    player: str | None = Field(default=None, description="media_player entity_id of an MA player")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     database.init_db()
-    yield
+    task: asyncio.Task | None = None
+    if ha.configured():
+        task = asyncio.create_task(auto_heard.run_loop(), name="auto-heard")
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
-app = FastAPI(title="1001 Albums", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="1001 Albums", version="0.2.0", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------- API
@@ -95,6 +118,52 @@ def patch_progress(album_id: int, update: ProgressUpdate) -> dict:
 def get_stats() -> dict:
     """Aggregate progress statistics (for the UI header and future HA sensors)."""
     return database.stats()
+
+
+@app.get("/api/ha/status")
+async def ha_status() -> dict:
+    """Whether Home Assistant is reachable and which Music Assistant players exist."""
+    if not ha.configured():
+        return {"available": False, "players": []}
+    try:
+        players = await ha.get_ma_players()
+    except ha.HaError as exc:
+        log.warning("Home Assistant status check failed: %s", exc)
+        return {"available": False, "players": [], "error": str(exc)}
+    return {"available": True, "players": players}
+
+
+@app.post("/api/albums/{album_id}/play")
+async def play_album(album_id: int, request: PlayRequest) -> dict:
+    """Play an album on a Music Assistant player via Home Assistant."""
+    album = database.get_album(album_id)
+    if album is None:
+        raise HTTPException(status_code=404, detail="Album not found")
+    if not album["spotify_id"]:
+        raise HTTPException(status_code=400, detail="This album is not available on Spotify")
+    if not ha.configured():
+        raise HTTPException(status_code=503, detail="Home Assistant API is not available")
+    try:
+        players = await ha.get_ma_players()
+    except ha.HaError as exc:
+        raise HTTPException(status_code=502, detail=f"Could not reach Home Assistant: {exc}") from exc
+    if not players:
+        raise HTTPException(status_code=404, detail="No Music Assistant players found")
+
+    names = {item["entity_id"]: item["name"] for item in players}
+    player = request.player
+    if player is None:
+        if len(players) != 1:
+            raise HTTPException(status_code=400, detail="Please choose a Music Assistant player")
+        player = players[0]["entity_id"]
+    if player not in names:
+        raise HTTPException(status_code=400, detail="Unknown Music Assistant player")
+
+    try:
+        await ha.play_album(player, album["spotify_id"])
+    except ha.HaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"ok": True, "player": player, "player_name": names[player]}
 
 
 # Static single-page UI. Mounted last so the API routes above take precedence.
