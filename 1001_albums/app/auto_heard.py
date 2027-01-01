@@ -102,6 +102,7 @@ class AutoHeardTracker:
         self._played: dict[int, set[str]] = {}  # album id -> distinct track keys played
         self._track_totals: dict[int, int] = {}  # album id -> tracks on the album
         self._queue_retry_after: dict[int, float] = {}
+        self._queue_warned: dict[int, float] = {}  # album id -> last queue-error log time
 
     def _load_catalogue(self) -> None:
         index: dict[str, list[dict[str, Any]]] = {}
@@ -126,12 +127,12 @@ class AutoHeardTracker:
         return None
 
     async def _queue_track_total(self, entity_id: str, album: dict[str, Any]) -> int | None:
-        """Count the album's distinct tracks in the player's Music Assistant queue."""
-        try:
-            queue = await ha.get_queue(entity_id, limit=QUEUE_LIMIT)
-        except ha.HaError as exc:
-            log.debug("Could not read queue from %s: %s", entity_id, exc)
-            return None
+        """Count the album's distinct tracks in the player's Music Assistant queue.
+
+        Raises ``ha.HaError`` when the queue cannot be read from Home Assistant; returns
+        ``None`` when the queue has no (matching) items yet.
+        """
+        queue = await ha.get_queue(entity_id, limit=QUEUE_LIMIT)
         items = queue.get("queue_items") or []
         if not isinstance(items, list):
             return None
@@ -181,7 +182,19 @@ class AutoHeardTracker:
             if album["id"] not in self._track_totals:
                 if monotonic_now < self._queue_retry_after.get(album["id"], 0.0):
                     continue
-                total = await self._queue_track_total(entity_id, album)
+                try:
+                    total = await self._queue_track_total(entity_id, album)
+                except ha.HaError as exc:
+                    if monotonic_now - self._queue_warned.get(album["id"], -1e9) > 60.0:
+                        log.warning(
+                            "Could not read Music Assistant queue for album %s (%s) via %s: %s",
+                            album["id"],
+                            album["album"],
+                            entity_id,
+                            exc,
+                        )
+                        self._queue_warned[album["id"]] = monotonic_now
+                    total = None
                 if total:
                     self._track_totals[album["id"]] = total
                 else:

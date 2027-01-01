@@ -11,10 +11,14 @@ the app works as a plain checklist.
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 from typing import Any
 
 import httpx
+
+log = logging.getLogger("uvicorn.error")
 
 API_URL = (os.environ.get("HA_API_URL") or "http://supervisor/core/api").rstrip("/")
 TOKEN = (os.environ.get("HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN") or "").strip()
@@ -78,12 +82,28 @@ async def _ma_entity_ids_from_template() -> list[str]:
     ]
 
 
+_UNSET_OR_UNAVAILABLE = {"unavailable", "unknown"}
+_NUMERIC_SUFFIX_RE = re.compile(r"_\d+$")
+
+
+def _dedupe_sort_key(player: dict[str, str]) -> tuple[bool, int, str]:
+    """Prefer canonical entity ids: no trailing ``_<number>``, then shortest."""
+    entity_id = player["entity_id"]
+    return (_NUMERIC_SUFFIX_RE.search(entity_id) is not None, len(entity_id), entity_id)
+
+
 async def get_ma_players() -> list[dict[str, str]]:
-    """Discover Music Assistant media_player entities exposed by Home Assistant.
+    """Discover playable Music Assistant speaker entities exposed by Home Assistant.
 
     Primary source is Home Assistant's ``integration_entities()`` template helper; if the
     template API fails, states are scanned for the attributes the Music Assistant
     integration sets on its media players.
+
+    Only available entities with ``device_class == "speaker"`` are returned: the Home
+    Assistant Music Assistant actions (``play_media``, ``get_queue``) reject anything else
+    (e.g. Music Assistant dashboard displays are ``tv``). Stale/restored duplicates left in
+    the entity registry are skipped, preferring the canonical entity id without a numeric
+    suffix when several valid entities share the same name.
     """
     states = await get_states()
     by_id = {
@@ -103,19 +123,47 @@ async def get_ma_players() -> list[dict[str, str]]:
             )
         ]
 
-    players = []
+    candidates = []
     for entity_id in dict.fromkeys(entity_ids):
         state = by_id.get(entity_id)
         if state is None:
             continue
         attributes = state.get("attributes") or {}
-        players.append(
+        state_value = str(state.get("state") or "unknown")
+        if state_value in _UNSET_OR_UNAVAILABLE:
+            continue
+        if attributes.get("device_class") != "speaker":
+            log.debug(
+                "Ignoring Music Assistant entity %s: device_class=%r is not a speaker",
+                entity_id,
+                attributes.get("device_class"),
+            )
+            continue
+        candidates.append(
             {
                 "entity_id": entity_id,
                 "name": attributes.get("friendly_name") or entity_id,
-                "state": state.get("state") or "unknown",
+                "state": state_value,
             }
         )
+
+    candidates.sort(key=_dedupe_sort_key)
+    players: list[dict[str, str]] = []
+    seen: dict[str, dict[str, str]] = {}
+    for player in candidates:
+        key = player["name"].strip().casefold()
+        kept = seen.get(key)
+        if kept is not None:
+            log.info(
+                "Ignoring duplicate Music Assistant player entity %s (keeping %s, both named %r)",
+                player["entity_id"],
+                kept["entity_id"],
+                player["name"],
+            )
+            continue
+        seen[key] = player
+        players.append(player)
+
     players.sort(key=lambda player: player["name"].lower())
     return players
 

@@ -64,7 +64,13 @@ async def lifespan(_: FastAPI):
     database.init_db()
     task: asyncio.Task | None = None
     if ha.configured():
+        log.info(
+            "Home Assistant API configured; auto-heard detection polls every %gs",
+            auto_heard.POLL_SECONDS,
+        )
         task = asyncio.create_task(auto_heard.run_loop(), name="auto-heard")
+    else:
+        log.info("No Home Assistant API token available; playback and auto-heard detection are disabled")
     try:
         yield
     finally:
@@ -74,7 +80,7 @@ async def lifespan(_: FastAPI):
                 await task
 
 
-app = FastAPI(title="1001 Albums", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="1001 Albums", version="0.2.1", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------- API
@@ -146,8 +152,10 @@ async def play_album(album_id: int, request: PlayRequest) -> dict:
     try:
         players = await ha.get_ma_players()
     except ha.HaError as exc:
+        log.warning("Play failed for album %s: could not list Music Assistant players: %s", album_id, exc)
         raise HTTPException(status_code=502, detail=f"Could not reach Home Assistant: {exc}") from exc
     if not players:
+        log.warning("Play failed for album %s: no available Music Assistant speaker players found", album_id)
         raise HTTPException(status_code=404, detail="No Music Assistant players found")
 
     names = {item["entity_id"]: item["name"] for item in players}
@@ -157,12 +165,21 @@ async def play_album(album_id: int, request: PlayRequest) -> dict:
             raise HTTPException(status_code=400, detail="Please choose a Music Assistant player")
         player = players[0]["entity_id"]
     if player not in names:
+        log.warning("Play failed for album %s: unknown Music Assistant player %r", album_id, player)
         raise HTTPException(status_code=400, detail="Unknown Music Assistant player")
 
     try:
         await ha.play_album(player, album["spotify_id"])
     except ha.HaError as exc:
+        log.warning(
+            "Play failed for album %s (%s) on %s via Home Assistant: %s",
+            album_id,
+            album["album"],
+            player,
+            exc,
+        )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    log.info("Started album %s (%s) on %s (%s)", album_id, album["album"], player, names[player])
     return {"ok": True, "player": player, "player_name": names[player]}
 
 

@@ -64,6 +64,12 @@ When the Home Assistant Music Assistant integration is set up with at least one 
 - **No false positives from skips**: tracks skipped early are not counted; albums that cannot
   be matched to the catalogue or whose queue/track count cannot be read are simply not
   auto-marked — the manual toggle and rating still work.
+- **Player discovery**: only available Music Assistant entities with `device_class: speaker`
+  are offered (Music Assistant dashboard displays are `tv` and are ignored). Stale duplicate
+  entities left in the Home Assistant entity registry are skipped: if valid duplicates share
+  the same name, the canonical entity id without a numeric suffix (e.g. `..._5`) is kept and
+  the ignored one is logged. Failures while listing players, starting playback or reading a
+  queue are logged in the add-on log with Home Assistant's error message.
 - The view catches up automatically when the app/tab regains focus (it re-fetches progress).
 - Albums already marked heard keep their original date and source (`manual`, `rating` or `auto`).
 
