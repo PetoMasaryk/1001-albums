@@ -89,7 +89,7 @@ async def lifespan(_: FastAPI):
                 await task
 
 
-app = FastAPI(title="1001 Albums", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="1001 Albums", version="0.3.1", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------- API

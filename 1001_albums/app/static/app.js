@@ -517,6 +517,8 @@
     let text = 'Music Assistant playlists: ';
     if (status.last_error) {
       text += `sync problem — ${status.last_error}`;
+    } else if (status.phase && status.total) {
+      text += `syncing ${status.done || 0}/${status.total} albums…`;
     } else if ((status.pending || 0) > 0) {
       const count = status.pending;
       text += `syncing ${count} album${count === 1 ? '' : 's'}…`;

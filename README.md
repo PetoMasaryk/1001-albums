@@ -104,10 +104,11 @@ What happens then:
 - Every album available on Spotify goes into `1001 Albums – Unheard`; when it becomes heard
   (manually, by rating, or automatically) its tracks are moved to `1001 Albums – Heard`. Un-hearing
   moves them back. The two albums that are not on Spotify stay out of the playlists.
-- The **first sync** resolves the track list of every album through Music Assistant once (cached
-  in SQLite afterwards), so it runs in the background for a few minutes; the album dialog shows
-  `Music Assistant playlists: syncing N albums…` until done. Later syncs only move the albums
-  that changed.
+- Adding is fast: albums are passed to Music Assistant as album URIs in batches of 25 and Music
+  Assistant expands them into tracks in its own background tasks (watch the playlist fill up in
+  the Music Assistant app). The album dialog shows `syncing x/y albums…` while a sync pass runs.
+  Track lists are only resolved through Music Assistant (and cached in SQLite) when an album has
+  to be removed from a playlist again; later syncs only move the albums that changed.
 - If Music Assistant is temporarily unreachable or Spotify is unavailable, changes stay pending
   and are retried automatically; the album dialog shows a "sync problem — …" line and the
   add-on log contains the Music Assistant error.
@@ -207,7 +208,8 @@ SQLite database with four tables:
   `notes`, `updated_at`.
 - `playlist_state` — last Music Assistant playlist bucket (`unheard` / `heard`) an album was
   synced to; albums whose heard state differs are the pending sync work.
-- `album_tracks` — cached track URIs per album, resolved through Music Assistant.
+- `album_tracks` — cached track URIs per album, resolved lazily through Music Assistant when an
+  album is removed from a playlist.
 
 In-flight listening progress (which tracks of a currently playing album were heard) is kept in
 memory only, so a restart in the middle of an album starts counting that album from zero.
@@ -279,9 +281,15 @@ available.
   "heard_playlist": "1001 Albums – Heard",
   "pending": 0,
   "last_sync": "2027-01-01T18:00:00+00:00",
-  "last_error": null
+  "last_error": null,
+  "phase": null,
+  "total": 0,
+  "done": 0
 }
 ```
+
+`phase` (`removing` / `adding` / `null`), `total` and `done` show live progress while a sync
+pass is running; `pending` counts albums whose heard state differs from their synced playlist.
 
 `GET api/stats` example:
 
@@ -358,6 +366,8 @@ checklist and is not used by the app (it is git-ignored).
   `/services/music_assistant/{play_media,get_queue}`).
 - Playlist sync can be tested against the Music Assistant websocket API; the app only uses the
   `auth`, `music/albums/album_tracks` and `music/playlists/*` commands listed in *How it works*.
+  Albums are added as album URIs (`spotify://album/<id>`) and expanded server-side by Music
+  Assistant; track URIs are only fetched for albums that leave a playlist.
 
 ## Roadmap
 
