@@ -7,6 +7,8 @@ mark what you have heard, rate albums in half-star steps, keep notes, and track 
 Built with FastAPI + SQLite + vanilla JavaScript — no build step, no Node, no external services
 required at runtime.
 
+Runs either as a **Home Assistant App (add-on)** with Ingress, or standalone with Docker Compose.
+
 ## Features
 
 - **Full catalogue**: 1,101 albums with artist, year, genres, styles, Spotify link and cover art.
@@ -18,11 +20,24 @@ required at runtime.
   heard state and minimum rating; sort by list order, rating, artist or year.
 - **Progress header**: heard count, percentage and average rating; updates live.
 - **Responsive UI** with light/dark theme, lazy-loaded covers and accessible controls.
-- **Simple JSON API** (see below) that is ready to be consumed by Home Assistant later.
+- **Simple JSON API** (see below) that is ready to be consumed by Home Assistant.
 
-## Quick start
+## Install as a Home Assistant App
 
-### Docker Compose
+1. In Home Assistant go to **Settings → Apps → App store** (older versions: Settings → Add-ons → Add-on store).
+2. Open the **⋮** menu (top right) → **Repositories**.
+3. Add this repository URL: `https://github.com/PetoMasaryk/1001-albums`
+4. Close the dialog; **1001 Albums** appears in the store. Install it and start it.
+5. Open it from the Home Assistant sidebar (album icon).
+
+Notes:
+
+- Home Assistant Ingress handles login, so the app has no separate password. Do not expose the
+  add-on port directly.
+- State lives in the app's `/data` directory and is included in Home Assistant backups.
+- The add-on is built locally by Home Assistant from this repository.
+
+## Quick start with Docker Compose
 
 ```bash
 docker compose up -d --build        # or: docker-compose up -d --build
@@ -33,17 +48,19 @@ Open <http://localhost:8088>.
 State is stored in `./data/app.db` on the host. To use a different port, edit the port mapping
 in `docker-compose.yml`.
 
-### Without Docker
+## Without Docker
 
 Requires Python 3.11+.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-DATA_DIR=./data .venv/bin/uvicorn app.main:app --reload --port 8088
+cd 1001_albums
+python3 -m venv ../.venv
+../.venv/bin/pip install -r requirements.txt
+DATA_DIR=../data ../.venv/bin/uvicorn app.main:app --reload --port 8088
 ```
 
-When running from the repository root, `albums.json` and `./data` are picked up automatically.
+`albums.json` is picked up from the app folder automatically; `DATA_DIR` points at `./data`
+in the repository root (already git-ignored).
 
 ## How it works
 
@@ -60,8 +77,8 @@ FastAPI (app/main.py)  ──►  SQLite (DATA_DIR/app.db)
 - Your personal state (heard date, rating, notes) lives only in `app.db` inside the data
   directory, which is created on first start. It is never committed to git.
 - The app performs no outbound requests and needs no API keys or accounts.
-- All frontend URLs are relative, so the app also works when mounted under a path prefix
-  (e.g. Home Assistant Ingress).
+- All frontend URLs are relative, so the app works when mounted under a path prefix
+  (Home Assistant Ingress).
 
 ## Data
 
@@ -158,31 +175,35 @@ Invalid values return `422`; unknown album ids return `404`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DATA_DIR` | `./data` (repo root) | Directory for `app.db` (created if missing). Docker sets `/data`. |
-| `ALBUMS_JSON` | `./albums.json` (repo root) | Path to the album catalogue. Docker sets `/app/albums.json`. |
+| `DATA_DIR` | `1001_albums/data` | Directory for `app.db` (created if missing). Docker and the HA App use `/data`. |
+| `ALBUMS_JSON` | `1001_albums/albums.json` | Path to the album catalogue. Docker uses `/app/albums.json`. |
 
-No secrets exist. `data.json` in the working directory is the original raw checklist and is not
+No secrets exist. `data.json` in the repository root is the original raw checklist and is not
 used by the app (it is git-ignored).
 
 ## Project layout
 
 ```
 .
-├── albums.json            # album catalogue with Spotify links + cover URLs (public data)
-├── app/
-│   ├── main.py            # FastAPI app: API routes + static file serving
-│   ├── database.py        # SQLite schema, seeding, progress updates, stats
-│   └── static/            # index.html, styles.css, app.js, favicon.svg (no build step)
-├── data/                  # runtime state (git-ignored): app.db
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt       # fastapi, uvicorn
+├── repository.yaml        # Home Assistant App repository metadata
+├── 1001_albums/           # the app (also the HA App / add-on folder)
+│   ├── config.yaml        # HA App configuration (Ingress, panel, options)
+│   ├── icon.png           # HA App store icon
+│   ├── Dockerfile         # serves the app on port 8099
+│   ├── requirements.txt   # fastapi, uvicorn
+│   ├── albums.json        # album catalogue with Spotify links + cover URLs (public data)
+│   └── app/
+│       ├── main.py        # FastAPI app: API routes + static file serving
+│       ├── database.py    # SQLite schema, seeding, progress updates, stats
+│       └── static/        # index.html, styles.css, app.js, favicon.svg (no build step)
+├── data/                  # runtime state for Docker Compose (git-ignored): app.db
+├── docker-compose.yml     # standalone deployment
 └── README.md
 ```
 
 ## Development notes
 
-- Run the API/UI locally with `uvicorn app.main:app --reload --port 8088` (see above).
+- Run the API/UI locally with `uvicorn` from `1001_albums/` (see above).
 - There is no frontend build: edit `app/static/*` and reload the browser.
 - The UI filters and sorts the catalogue client-side after one `GET api/albums` call.
 - Updating `albums.json` and restarting the app refreshes metadata while preserving progress.
@@ -192,8 +213,8 @@ used by the app (it is git-ignored).
 
 - **Music Assistant**: play albums in MA and keep Spotify playlists in sync
   (Unheard / Heard / rating buckets) via the MA API.
-- **Home Assistant**: package as an HA App (add-on) with Ingress, plus sensors
-  (heard count, average rating, random unheard pick) and notifications.
+- **Home Assistant sensors & notifications**: heard count, average rating, random unheard pick,
+  "you finished album X — rate it?".
 - **Auto-heard**: detect albums played in MA and suggest marking them heard.
 
 ## Data sources

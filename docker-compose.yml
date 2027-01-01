@@ -1,9 +1,9 @@
 services:
   albums:
-    build: .
+    build: ./1001_albums
     container_name: 1001-albums
     ports:
-      - "8088:8080"
+      - "8088:8099"
     environment:
       DATA_DIR: /data
     volumes:

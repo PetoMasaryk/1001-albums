@@ -12,11 +12,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY albums.json ./albums.json
 
-# Catalogue seed and writable data directory (SQLite database).
+# Catalogue seed and writable data directory.
+# /data is where Home Assistant keeps app (add-on) data and includes it in backups.
 ENV ALBUMS_JSON=/app/albums.json \
     DATA_DIR=/data
 
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 8099
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8099"]
